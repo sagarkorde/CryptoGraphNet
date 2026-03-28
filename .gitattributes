@@ -1,0 +1,2 @@
+datasets/custom/Dataset.parquet filter=lfs diff=lfs merge=lfs -text
+datasets/elliptic/*.csv filter=lfs diff=lfs merge=lfs -text
