@@ -29,10 +29,9 @@ import pandas as pd
 import torch
 
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-ROOT_DIR = SCRIPT_DIR.parent
-SHARED_SCRIPT_PATH = SCRIPT_DIR / "run_benchmark.py"
-DEFAULT_DATASET_DIR = ROOT_DIR / "datasets" / "elliptic"
+ROOT_DIR = Path(__file__).resolve().parent
+SHARED_SCRIPT_PATH = ROOT_DIR / "2. run_benchmark.py"
+DEFAULT_DATASET_DIR = ROOT_DIR / "elliptic_bitcoin_dataset"
 ELLIPTIC_RUN_NAMESPACE = "elliptic_public_v1"
 MODEL_CHOICES = ["GraphSAGE", "CryptoGraphNet", "BUDDY", "NCNC", "LPFormer"]
 
@@ -127,9 +126,9 @@ def load_elliptic_dataset(shared, ckpt, dataset_dir: Path,
 
 
 def build_elliptic_graph(shared, df: pd.DataFrame, ckpt, dataset_dir: Path) -> Tuple[nx.DiGraph, np.ndarray, Dict]:
-    cache_key = "graph_build"
+    cache_key = shared.graph_build_key()
     if ckpt.done(cache_key):
-        shared.log.info("Checkpoint found: graph_build — loading cached Elliptic graph ...")
+        shared.log.info(f"Checkpoint found: {cache_key} — loading cached Elliptic graph ...")
         obj = ckpt.load_obj(cache_key)
         return obj["G"], obj["feat_matrix"], obj["meta"]
 
@@ -271,7 +270,7 @@ def main():
                     if cached is not None:
                         all_results[name] = cached
             dataset = ckpt.load_obj(shared.versioned_key("link_dataset"))
-            graph_obj = ckpt.load_obj("graph_build")
+            graph_obj = ckpt.load_obj(shared.graph_build_key())
             G = graph_obj["G"]
         shared.make_all_visualisations(all_results, dataset, G, ckpt)
 

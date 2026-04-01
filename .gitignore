@@ -16,5 +16,17 @@ figures/
 *.log
 *.tmp
 *.bak
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.lof
+*.lot
+*.out
+*.run.xml
+*.synctex.gz
+*.toc
 Thumbs.db
 Desktop.ini

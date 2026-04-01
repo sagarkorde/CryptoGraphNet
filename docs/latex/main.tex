@@ -1,0 +1,761 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{booktabs,longtable,array,tabularx}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{placeins}
+\usepackage{setspace}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{xcolor}
+\graphicspath{{figures/}}
+\renewcommand{\thesection}{\Roman{section}}
+\renewcommand{\thesubsection}{\Alph{subsection}}
+\setlength{\parskip}{0.55em}
+\setlength{\parindent}{0pt}
+\onehalfspacing
+\hypersetup{colorlinks=true,linkcolor=blue,citecolor=blue,urlcolor=blue}
+
+\title{CryptoGraphNet: A Neighbourhood Overlap Score Weighted Graph Neural Network for Link Prediction in Large-Scale Bitcoin Transaction Networks with Columnar Storage Optimisation}
+\author{Sagar Korde\\Department of Computer Science and Engineering\\\texttt{sagarkorde04@gmail.com}\\\url{https://github.com/sagarkorde/CryptoGraphNet}}
+\date{}
+
+\begin{document}
+\maketitle
+\begin{abstract}
+Link prediction on Bitcoin transaction graphs is constrained by severe structural sparsity, large data volume, and evaluation protocols that are often insufficiently rigorous for financial forensics. CryptoGraphNet addresses these limitations through a deterministic Neighbourhood Overlap Score weighting scheme derived from the Dice-Sorensen coefficient and a columnar Parquet pipeline designed for large-scale graph learning. The aggregation weights are justified through a conditional minimum-variance formulation under heterogeneous neighbourhood structure, while the storage layer reduces the working dataset from 15.0 GB to 1.68 GB and accelerates filter-and-projection queries by up to 104.1 times. On the Elliptic benchmark with 203,769 nodes, five-seed evaluation yields AUC 0.851 $\pm$ 0.013 and AUPRC 0.819 $\pm$ 0.016, with paired-seed comparisons reported descriptively rather than as formal cross-dataset significance tests. Evaluation on a custom Bitcoin transaction graph across five seeds yields AUC 0.884 $\pm$ 0.008 and AUPRC 0.829 $\pm$ 0.016, indicating robustness across independently constructed Bitcoin UTXO spending graphs with different node granularities and sampling windows. A standalone NOS heuristic baseline remains at chance level under the same temporal hold-out protocol, which indicates that the structural signal becomes useful only when it is integrated into learned message passing rather than used as a final edge score. The empirical and analytical results jointly support deterministic structural priors as a robust alternative to learned attention in sparse Bitcoin UTXO transaction graphs. Generalisation to account-based blockchain representations such as Ethereum, or to traditional banking transaction networks with different graph topologies, requires separate empirical evaluation and is not established by the present study.
+\end{abstract}
+\noindent\textbf{Keywords:} Bitcoin transaction analysis, blockchain forensics, graph neural networks, link prediction, Dice-Sorensen coefficient, neighbourhood overlap score, Apache Parquet, columnar storage.
+
+\section{Introduction}
+
+The economic importance of Bitcoin together with its regulatory framework has created a need for scalable transaction monitoring systems that can handle compliance and forensic operations \cite{ref1}, \cite{ref2}. The manual checking process fails to detect mixing services together with chain hopping and CoinJoin-style obfuscation methods \cite{ref2}, \cite{ref7}. Blockchain forensics research now relies on graph-based learning as its primary method for analysis \cite{ref3}, \cite{ref4}, \cite{ref7}. Predictive accuracy functions as a basic requirement for production-grade solutions, which need organizations to combine data engineering efforts with architectural design and assessment processes. The current section establishes motivation while providing the technical framework required to sustain the document's technical content throughout.
+
+The Bitcoin Unspent Transaction Output model induces a directed transaction graph in which each transaction is represented as a node and each consumed output defines a directed edge from an earlier transaction to a later transaction \cite{ref3} to \cite{ref5}. The graph enables fund-flow reconstruction and suspicious-transaction tracing and compliance analytics through its link prediction capabilities. Classical address-clustering heuristics remain informative \cite{ref6}, yet the transaction-graph formulation is more directly aligned with observable value transfer. Graph-learning studies demonstrated that structural elements contain important forensic data \cite{ref17}, which needs to be resolved to achieve stable link prediction on sparse UTXO graphs at large scales. The three challenges following this introduction form the basis for this research.
+
+The first obstacle is data engineering scale. Monitoring all ledger activities requires access to extended historical periods since laundering operations can extend for multiple months or even years \cite{ref7}. The row-oriented CSV pipelines become ineffective when processing needs to perform multiple projection operations together with filtering and aggregation tasks for ledgers that exceed 100 gigabytes of data \cite{ref5}. Columnar systems such as Apache Parquet and Apache Arrow support predicate pushdown and column pruning, which materially reduce I/O cost on analytical workloads \cite{ref13}, \cite{ref14}. The journal-grade blockchain learning pipeline must therefore establish its storage decisions through analytical evaluation, which treats data arrangements as fundamental operational components. Graph topology serves as the basis for the next challenge, which depends on storage availability.
+
+The second obstacle is structural sparsity. Bitcoin UTXO graphs exhibit mean degree below 2.5 on representative benchmarks, a regime in which neighbourhood-dependent link predictors become unstable. The BUDDY \cite{ref10} system uses MinHash sketching, which depends on local areas to have enough common links between users. The common-neighbour pooling method in NCNC requires users to have substantial overlapping relationship links with shared neighborhood members who have similar profile characteristics\cite{ref11,ref12} . The process of uniform aggregation that GraphSAGE uses remains operationally manageable, but it fails to account for different structural elements that have varying importance levels and it creates unpredictable outcomes that depend on the choice of initial points \cite{ref8} . The software needs to create an aggregation mechanism, which enables better handling of sparse data environments. The third obstacle concerns evaluation validity.
+
+The third obstacle is evaluation rigour. Financial transaction graphs are temporally non-stationary, and performance can be materially inflated when future behaviour influences historical prediction \cite{ref15}, \cite{ref16}. Graph learning benchmarks now require researchers to use multi-seed replication together with non-parametric statistical testing methods, which blockchain studies continue to violate through their reliance on single-seed or random-split evaluation methods \cite{ref19}, \cite{ref24}. The evidence needed to support deployment claims must be collected through temporal hold-out testing along with seed replication and clear hypothesis testing procedures. The requirement designs the methods used for research which follows in subsequent sections.
+
+CryptoGraphNet unifies its design to handle all three barriers at once. The model replaces learned edge attention with deterministic Neighbourhood Overlap Score weights computed from the Dice-Sorensen coefficient \cite{ref22}, \cite{ref23}. The training pipeline uses Parquet and DuckDB \cite{ref13}, \cite{ref29} as its foundation, which allows users to perform efficient sampling and graph construction on their standard consumer devices. The evaluation process uses temporal partitions together with repeated testing and Wilcoxon assessments, which follow standard benchmark evaluation methods \cite{ref19}, \cite{ref24}. The framework combines an approach that values methodical restraint with specific architectural requirements for handling sparse UTXO graphs. The final paragraph of this section provides a summary of the contribution profile.
+
+The contribution profile is fourfold. First, an engineering contribution operationalises columnar storage within a reproducible blockchain graph-learning system and quantifies its impact on the dominant UTXO training workloads. Second, CryptoGraphNet is formulated as a Neighbourhood Overlap Score weighted graph neural network with a conditional minimum-variance justification for deterministic aggregation. Third, the evaluation protocol combines temporal hold-out, five-seed replication on both benchmarks, independently implemented baselines, and a seed-wise descriptive Wilcoxon comparison. Fourth, a sparse-regime analysis explains the collapse of several widely used link-prediction architectures on Bitcoin transaction graphs. Section II positions these contributions within prior literature.
+
+\section{Related Work}
+
+\subsection{Blockchain Transaction Analysis}
+
+Blockchain forensics began with address-clustering heuristics, particularly multi-input co-spending rules \cite{ref6}. Such heuristics remain useful for wallet inference, yet their evidential value decreases in CoinJoin and other obfuscation settings, and the approach does not directly recover directed transaction-to-transaction flow. The illicit-activity detection process achieved better results through supervised classifiers developed with custom transaction features\cite{ref7}. The research studied node classification instead of link prediction for graphs. The historical pattern shows that organizations should abandon their current methods of grouping through heuristics to adopt structural learning methods which use transaction graph structures.
+
+Elliptic benchmark development by Weber et al. \cite{ref17} established large-scale graph learning as an emerging field for blockchain analysis because its graph structure enabled superior forensic discrimination compared to table-based attributes. The later studies developed that research path through hypergraph modelling \cite{ref3}, semi-supervised anti-money-laundering pipelines \cite{ref4}, and publicly accessible transaction-graph resources \cite{ref5}. The literature shows that financial forensics requires graph structure as an essential element while architectural selection and assessment methodology determine critical pathway decisions. The observation of link-prediction methods leads researchers to examine this area more closely.
+
+The research study most closely relates to BT2 by Li and He \cite{ref32} which filters candidate neighbours on Elliptic through its use of the Dice coefficient. BT2 and CryptoGraphNet differ from each other through a single fundamental characteristic. BT2 uses Dice similarity as a heuristic sampling signal while CryptoGraphNet treats the same structural quantity as the primary aggregation weight during message passing and presents a formal variance argument to support this selection. The current evaluation uses both temporal hold-out and repeated seeds to evaluate multiple periods instead of using a single random split. The current study examines a distinct area of research which focuses on link-prediction methods according to its results.
+
+\subsection{GNNs for Link Prediction}
+
+GraphSAGE developed inductive neighborhood aggregation methods for large graph analysis through its research work \cite{ref8}, while graph attention models established learned coefficients as their new standard for weight assignment instead of using uniform weights \cite{ref9}. The designs demonstrate strong performance across various benchmark graphs, but the presence of sparse Bitcoin transaction networks reduces the statistical foundation needed to develop trustworthy edge-specific attention mechanisms. Uniform aggregation remains feasible under sparsity, but structural relevance is not differentiated. A deterministic overlap-based prior is therefore attractive in the UTXO setting because structural similarity can be computed analytically before optimisation begins.
+
+Classical structural heuristics such as common neighbours, Jaccard, and Adamic-Adar demonstrated that neighbourhood overlap is informative for future edge formation \cite{ref18}. CryptoGraphNet belongs to that lineage only at the level of structural signal. A substantive methodological distinction remains: the overlap measure is used as an internal aggregation weight rather than as the final prediction score. The model still learns node embeddings and pairwise decision boundaries, but the message-passing pathway is regularised by an explicitly interpretable prior.
+
+SEAL, NeoGNN, BUDDY, NCNC, and LPFormer each improve link prediction through richer structural context \cite{ref10} to \cite{ref12}, \cite{ref25}, \cite{ref26}. Those methods differ in mechanism, yet each assumes that sufficient neighbourhood information is available for subgraph extraction, sketching, common-neighbour pooling, or diffusion-based attention. The assumption about Bitcoin UTXO graphs fails to hold because they experience regular violations. The Section IV analysis of sparse regimes explains how the violation leads to extreme results and shows that the current field requires an overlap-normalised design based on its specific needs. This observation connects model design to data-system design, which is the focus of the next subsection.
+
+\subsection{Scalable Blockchain Data Processing}
+
+The development of columnar data processing reached advanced stages through the implementation of Apache Parquet and Apache Arrow together with DuckDB and other analytical engines \cite{ref13}, \cite{ref14}, \cite{ref29}.  The three methods of compression and predicate pushdown and column pruning enable significant performance improvements for workloads which require main projection and filtering operations. The availability of public blockchain datasets has made it possible to perform large-scale learning activities \cite{ref5}.  Researchers frequently neglect to treat storage design as an important research variable in graph-learning manuscripts.  The study investigates a new systems component whose existence depends on data layout because it determines whether graph retraining can be performed multiple times.  The related work section receives its complete form through the addition of temporal evaluation considerations.
+
+\subsection{Evaluation Methodology and Temporal Validity}
+
+Financial networks depend on temporal validity because transaction behavior keeps changing throughout time \cite{ref15}. Benchmarking studies on heterophily and graph evaluation further showed that poorly chosen splits can misrepresent generalisation capacity. \cite{ref16}. For blockchain applications, temporal hold-out is especially important because leakage from future transactions can inflate apparent predictive performance. The evaluation protocol adopted in Section VI follows this requirement and treats temporal integrity as a methodological constraint rather than a convenience.
+
+Wilcoxon signed-rank testing remains the appropriate non-parametric tool for repeated classifier comparison \cite{ref19}, while multi-seed replication is a minimum reproducibility requirement in contemporary graph-learning practice \cite{ref24}. The related-work synthesis thus motivates a methodological position in which architectural design, storage efficiency, and temporal evaluation are inseparable. Section III introduces the system design that operationalises that position.
+
+\section{Proposed Method And System Design}
+
+The proposed system is organised as a co-designed pipeline in which storage layout, graph construction, structural weighting, and model optimisation are mutually aligned with the constraints of sparse Bitcoin transaction graphs. Figure 1 summarises the end-to-end flow from ledger extraction to link prediction and also presents the internal computational path of CryptoGraphNet. Section III-A addresses the storage layer, Sections III-B to III-D address data acquisition and graph construction, and Section IV formalises the learning problem and the proposed architecture.
+
+\begin{figure}[H]
+\centering
+\begin{minipage}{0.95\linewidth}
+\centering
+\includegraphics[width=\linewidth]{figures/fig1_system_pipeline.png}
+\par\vspace{4pt}
+\small\textbf{(a)} End-to-end data and contribution pipeline, from raw Bitcoin ledger acquisition to link-prediction output.
+\end{minipage}
+\par\vspace{10pt}
+\begin{minipage}{0.95\linewidth}
+\centering
+\includegraphics[width=\linewidth]{figures/fig1_model_architecture.png}
+\par\vspace{4pt}
+\small\textbf{(b)} Detailed CryptoGraphNet encoder-decoder architecture with NOS-weighted aggregation and directed pair scoring.
+\end{minipage}
+\caption{CryptoGraphNet system overview and model architecture. Panel (a) traces the data-engineering and graph-construction pipeline, while panel (b) specifies the neural architecture used for directed UTXO link prediction.}
+\label{fig:system_and_architecture}
+\end{figure}
+
+Panel (a) of Figure \ref{fig:system_and_architecture} shows that the proposed framework is not only a neural model but a full pipeline in which storage, feature engineering, graph construction, and statistical evaluation are co-designed. Panel (b) clarifies how the NOS support graph feeds a two-layer residual encoder before directed pair features are decoded into a link probability.
+
+\subsection{Columnar Storage Infrastructure - Contribution C1}
+
+The first engineering contribution is a columnar data pipeline that operationalises an established database principle, namely the I/O reduction of columnar storage over row-oriented formats \cite{ref13}, \cite{ref14}, within the specific context of large-scale blockchain graph learning. The contribution is not the storage principle itself, which is already well established in database architecture, but its integration into a reproducible graph-learning system and the empirical quantification of its impact on the dominant workload profile of UTXO graph training. Raw CSV representations remain poorly matched to selective analytical workloads because each scan touches all columns regardless of downstream requirements. In the present setting, such behaviour is prohibitive for repeated feature projection, filtering, and aggregation over transaction ledgers.
+
+All extracted and engineered data are stored in Apache Parquet \cite{ref13} and queried through DuckDB 0.9.2 \cite{ref29}. The two techniques of column pruning and predicate pushdown enable training or validation tasks to access only necessary data through specific column and row selections. The benchmark test shows that storage space required for CSV files drops from 15.0 GB to 1.68 GB when using Parquet files which results in 87.5 percent space savings. This design reduces expenses for storage while it also decreases time needed to process recurring queries which improve model development.
+
+Table I provides typical storage and query performance benchmarks. The largest measured gain appears in filter-and-projection workloads which dominate mini-batch preparation and feature retrieval during graph-learning experiments. The table serves as both a description and an evidence base to demonstrate that storage design functions as a fundamental requirement for scaling blockchain learning operations. Proposition 1 provides a summary that explains I/O concepts. Table I leads to the analytical statement about its contents which follows in the next paragraph.
+
+To isolate the effect of storage format from that of the query engine, both CSV and Parquet files are queried exclusively through DuckDB 0.9.2. The CSV benchmark uses DuckDB's native CSV scanner, \texttt{read\_csv\_auto}, which applies the same vectorised execution and SIMD acceleration as the Parquet scanner. The measured performance differences therefore reflect the I/O and decoding costs of the two storage formats under an identical execution engine, rather than a comparison between execution paradigms.
+
+Proposition 1, I/O efficiency. The query which filters for $f$ columns and projects $k$ columns will read approximately $C / (k + f)$ times less data under columnar storage than under row-oriented storage when applied to a dataset that has $C$ columns. The expression states that only the projected and filtered columns need to be scanned whereas row-oriented storage reads all columns. The proposition provides an analytical explanation for the empirical reductions reported in Table I.
+
+The ideal reduction factor for the working dataset which contains 166 columns becomes 16.6 through a ten-column projection. The measured speedup of 15.1 is close to that bound and differs mainly because decompression and metadata handling introduce unavoidable overhead. Similar alignment is visible for the more selective filter-and-projection workload, which reaches 104.1 times speedup. The analytical and empirical evidence jointly justify the choice of Parquet as the canonical storage format for the remainder of the pipeline.
+
+All feature-engineering operations are executed deterministically through DuckDB SQL over the Parquet source, which supports independent replication of the full preprocessing chain. The storage subsystem thus establishes the systems foundation required for the raw-data acquisition and feature-engineering stages introduced next.
+
+\begin{table}[t]
+\centering
+\caption{Storage and query performance of CSV and Parquet representations on the custom Bitcoin transaction dataset.}
+\label{tab:storage}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{c c c p{0.22\textwidth}}
+\toprule
+Operation & CSV & Parquet & Speedup \\
+\midrule
+Storage size & 15.0 GB & 1.68 GB & 8.0x \\
+Full data load & 187.3 s & 12.4 s & 15.1x \\
+10-column projection & 187.3 s & 4.2 s & 44.6x \\
+Filter + projection & 187.3 s & 1.8 s & 104.1x \\
+Aggregation query & 312.5 s & 8.7 s & 35.9x \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Raw Blockchain Data Acquisition}
+
+The objective of this subsection is to define the provenance and scope of the custom Bitcoin dataset. The dataset was derived from a fully synchronised Bitcoin Core 25.0 full node \cite{ref30} spanning July 2022 to July 2025. The extraction includes transaction identifiers, timestamps, block metadata, input and output counts, value statistics, fee information, byte-size measures, and script-type indicators. Direct address strings were not retained in order to avoid unnecessary deanonymisation risk, while script-type abstractions preserved protocol-level information relevant to forensic modelling.
+
+Data extraction was implemented through Bitcoin Core block and transaction indices accessed via the JSON-RPC interface with batch processing. Each transaction record was parsed into a columnar intermediate representation and written to the Parquet store introduced in Section III-A. The resulting ledger snapshot supports transaction-level graph construction while preserving provenance and reproducibility. This acquisition stage feeds directly into feature engineering, which is described next.
+
+\subsection{Feature Engineering and Selection}
+
+The objective of feature engineering is to retain UTXO-specific structural and behavioural information without relying on external entity labels. Feature selection follows three principles: UTXO specificity, forensic discriminability, and computational feasibility. These principles prioritise attributes that can be computed directly from transaction records and that remain meaningful for exchange behaviour, consolidation, distribution, and mixing-related patterns.
+
+Fifty-one core features are organised into temporal indicators, transaction metrics, address-level indicators, derived ratios, script-type flags, and behavioural-pattern descriptors. Examples include input and output counts, fee rates, value entropy, dominance statistics, SegWit indicators, and CoinJoin-like patterns. The feature set is intentionally protocol-aware and avoids assumptions derived from off-chain identity knowledge. Appendix A provides the full specification.
+
+The 51 core variables are expanded to 166 total features through interaction and ratio features selected for forensic relevance. Standardisation is fitted on the training split only, which prevents leakage from validation and test periods. The single exception requiring explicit attention is the block-height normalisation feature F01: the normalisation bounds are derived from the minimum and maximum block heights observed within the training split only, and validation and test records are clipped to the interval $[0,1]$ using those training-derived bounds. All other continuous features are standardised using training-split statistics via StandardScaler. The feature matrix produced at this stage is then used to construct the directed transaction graph described in the next subsection.
+
+\subsection{Stratified Temporal Sampling and Graph Construction}
+
+The objective of graph construction is to preserve realistic temporal composition while producing a tractable working graph. The full transaction pool of approximately 29.4 million records is reduced to a 200,000-node graph through stratified temporal sampling across eighteen two-month strata with reservoir sampling \cite{ref31}. This strategy preserves variation in market regime, fee pressure, and protocol usage across the observation window.
+
+A directed edge $(u, v)$ is created when an output of transaction $u$ is spent as an input of transaction $v$. The resulting graph contains 200,000 nodes and 870,192 directed edges, with mean degree approximately 2.1. That degree regime is substantially sparser than the graphs used in many link-prediction studies, which explains the need for the formal sparsity analysis developed in Section IV. The system design described in Section III thus leads naturally to the mathematical formulation introduced next.
+
+\section{Mathematical Formulation}
+
+\subsection{Problem Statement}
+
+Definition 1, Bitcoin transaction graph. The graph is denoted by $G = (V, E, X)$, where $V$ denotes the ordered collection of transaction nodes, $E$ denotes the set of directed UTXO spending edges, and $X$ denotes the node-feature matrix with $N$ rows and $F$ columns. The edge connecting vertices $v_i$ and $v_j$ shows that transaction $v_i$ produces an output which transaction $v_j$ uses as input. This notation establishes the graph object used throughout the mathematical development.
+
+Definition 2, temporal split. The node set is partitioned chronologically into $V_tr$, $V_val$, and $V_te$ according to timestamps before $t_tr$, between $t_tr$ and $t_val$, and after $t_val$, with proportions 0.80, 0.10, and 0.10. The training graph retains only edges whose endpoints remain inside the training partition. This construction prevents future transactions from influencing historical prediction during model fitting.
+
+Problem statement. Given the training graph, the task is to learn a scoring function $f: V \times V \to [0,1]$ such that $f(u,v)$ estimates the posterior probability of a directed spending edge between ordered transactions $u$ and $v$. The primary ranking objective is high discrimination on temporally held-out positive and negative edges, measured by AUC and supported by threshold-dependent metrics on the same held-out scores.
+
+The formulation emphasises temporal generalisation rather than in-window memorisation. This objective makes negative-edge construction a crucial design choice, which is formalised in the next subsection.
+
+\subsection{Negative Sampling Strategy}
+
+The objective of negative sampling is to generate informative non-edges without contaminating the temporal split.The system uses a balanced approach which maintains an equal one-to-one ratio between different elements. The system selects hard negatives from non-adjacent pairs which have positive shared-neighbour counts by selecting 20 percent of negative edges while the remaining 80 percent are selected according to temporal ordering rules. The design method creates non-trivial negative examples because it keeps all classes at the same balance point during training and testing.
+
+\subsection{Neighbourhood Overlap Score}
+
+The purpose of this subsection is to establish the Neighbourhood Overlap Score definition and to demonstrate its suitability for sparse transaction graphs. The score uses the Dice-Sorensen coefficient according to \cite{ref22} and \cite{ref23} as an internal aggregation weight which functions as a prediction heuristic according to \cite{ref18}.
+
+Definition 3, Neighbourhood Overlap Score. The Neighbourhood Overlap Score between two nodes $v$ and $u$ in the undirected projection of the training graph is defined through the following equation.
+
+\begin{equation}
+\operatorname{NOS}(v,u)=\frac{2\lvert N(v)\cap N(u)\rvert}{\lvert N(v)\rvert+\lvert N(u)\rvert}
+\tag{1}
+\label{eq:1}
+\end{equation}
+
+In Equation (1), $N(v)$ denotes the first-hop neighbourhood of target node $v$ and $N(u)$ denotes the first-hop neighbourhood of candidate neighbour $u$ in the undirected training projection. The numerator $2\lvert N(v)\cap N(u)\rvert$ counts common neighbours with Dice-Sorensen scaling, whereas the denominator $\lvert N(v)\rvert+\lvert N(u)\rvert$ measures the combined local degree mass of the pair. The score therefore lies in $[0,1]$, equals 0 when the neighbourhoods are disjoint, and reaches 1 only when the two neighbourhood sets are identical. Within CryptoGraphNet, this normalised overlap is used as an internal aggregation weight rather than as the final link score.
+
+The situation becomes a technical problem when both neighbourhoods lack members because Equation (1) no longer maintains its defined state. The system introduces a smoothed fallback mechanism to handle that particular situation.
+
+\begin{equation}
+\operatorname{NOS}_{s}(v,u)=\frac{1}{\max\left(1,\lvert N(v)\rvert+\lvert N(u)\rvert\right)}
+\tag{2}
+\label{eq:2}
+\end{equation}
+
+Equation (2) assigns a small fallback score to pairs for which both neighbourhoods are empty. The term $\max\left(1,\lvert N(v)\rvert+\lvert N(u)\rvert\right)$ prevents division by zero while preserving the intended interpretation that isolated nodes provide negligible structural evidence. The fallback therefore maintains numerical stability without artificially inflating similarity for structurally uninformative pairs.
+
+This smoothed fallback is used only inside the support-graph construction of CryptoGraphNet to preserve numerical stability during aggregation. The standalone NOS heuristic baseline reported in Section VI instead assigns score 0 to pairs with no observed first-hop neighbourhood evidence, which matches the conventional interpretation that empty-neighbourhood pairs carry no direct structural support for a future edge.
+
+\subsubsection*{Comparison with Jaccard Similarity}
+
+A comparison with Jaccard similarity clarifies the behaviour of Equation (1). The Jaccard index can be written as $J(v,u) = \lvert N(v) \cap N(u) \rvert / \lvert N(v) \cup N(u) \rvert$. Jaccard penalises large unions more aggressively, whereas the Dice-Sorensen form in Equation (1) responds more strongly to overlap under asymmetric degree patterns. Table II quantifies this distinction and supports the selection of NOS for sparse UTXO graphs.
+
+\begin{table}[t]
+\centering
+\caption{Numerical comparison of NOS and Jaccard under representative degree configurations.}
+\label{tab:nos_jaccard}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{c c c c p{0.22\textwidth}}
+\toprule
+Configuration (|N(v)|, |N(u)|, CN) & NOS & Jaccard & Ratio & Effect \\
+\midrule
+Equal degree (10, 10, 5) & 0.5000 & 0.3333 & 1.50x & NOS amplifies similar-degree pairs \\
+Low vs hub (10, 100, 5) & 0.0909 & 0.0476 & 1.91x & Greater sensitivity to hub links \\
+Both hubs (100, 100, 5) & 0.0500 & 0.0256 & 1.95x & Both penalise hub overlap \\
+Very similar small (5, 5, 4) & 0.8000 & 0.6667 & 1.20x & Both rank high; NOS slightly higher \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsubsection*{Aggregation Weight Rather than Final Heuristic}
+
+NOS operational functions differ from classical structural similarity applications used in link prediction. Heuristic methods use similarity score as final edge score determination. The NOS value in CryptoGraphNet controls the degree to which adjacent node representations take part in message transmission, while the system produces predictions through a learned decoder that processes pairwise embeddings. The method enables model interpretation through its distinct features, which maintain capacity for representational learning.
+
+\subsubsection*{Top-m Support Graph}
+
+The support graph maintains its most important neighbors for each target node through its structural design. The support set of node $v$ includes its most important $m$ neighbors who have the highest NOS ranking.
+
+\begin{equation}
+S_m(v)=\operatorname{TopM}\left(N(v),\operatorname{NOS}(v,\cdot),m\right)
+\tag{3}
+\label{eq:3}
+\end{equation}
+
+Equation (3) defines the support set $S_m(v)$ used when aggregating messages for target node $v$. The operator $TopM$ ranks the neighbours of $v$ by $\operatorname{NOS}(v,\cdot)$ and retains only the top $m$ entries. This truncation serves two purposes: it bounds computational cost and suppresses low-overlap neighbours that would otherwise dilute the structural signal.
+
+\begin{equation}
+\hat{w}(v,u)=\frac{\operatorname{NOS}(v,u)}{\sum_{u'\in S_m(v)} \operatorname{NOS}(v,u')}
+\tag{4}
+\label{eq:4}
+\end{equation}
+
+Equation (4) converts the raw NOS values inside the support set into convex aggregation weights. The numerator gives the overlap score assigned to neighbour $u$ relative to target node $v$, and the denominator renormalises all retained scores so that $\sum_{u \in S_m(v)} \hat{w}(v,u)=1$. Higher-overlap neighbours therefore contribute proportionally more message mass, while every retained neighbour remains on a common probabilistic scale. The hyperparameter $m = 15$ is selected from the stable region identified in Appendix B.
+
+\subsubsection*{Variance Optimality of NOS Weighting}
+
+The analysis of NOS weighting should be performed through Proposition 2 as a conditional analytical result rather than as an unconditional proof of universal optimality. The heterogeneous neighbourhood model assumes that increased structural overlap corresponds to decreased message variance.
+
+Proposition 2, conditional variance-optimal aggregation. Under the modelling assumption that the representation variance of neighbour $u$ with respect to target node $v$ is inversely proportional to their structural overlap, specifically $Var(h_u) = \sigma^2 / NOS(v,u)$, the minimum-variance convex combination of neighbour messages is achieved by NOS-proportional weights. Formally, among all weight vectors $\{w_u\}$ satisfying $w_u \geq 0$ and $\sum_{u \in S_m(v)} w_u = 1$, the weights of Equation (4) uniquely minimise $Var(m_v) = \sum_{u \in S_m(v)} w_u^2 \sigma^2 / NOS(v,u)$.
+
+Proof sketch. Define the aggregated message for target node $v$ as $m_v = \sum_{u \in S_m(v)} w_u h_u$, where $h_u$ denotes the representation contributed by neighbour $u$ and $w_u$ denotes its non-negative aggregation weight. Under the conditional variance model $Var(h_u) = \sigma^2 / NOS(v,u)$ and the zero-covariance assumption stated below, the aggregated variance becomes $Var(m_v) = \sum_{u \in S_m(v)} w_u^2 \sigma^2 / NOS(v,u)$. The optimisation problem is therefore to minimise this quadratic form subject to the simplex constraints $w_u \geq 0$ and $\sum_{u \in S_m(v)} w_u = 1$. Introducing the Lagrangian $\mathcal{L}(w,\lambda)=\sum_{u \in S_m(v)} w_u^2 \sigma^2 / NOS(v,u) + \lambda\left(\sum_{u \in S_m(v)} w_u - 1\right)$ yields the stationary condition $w_u \propto NOS(v,u)$, and normalisation recovers Equation (4). Proposition 2 therefore formalises the intuition that structurally better-matched neighbours should receive larger aggregation weights when the stated variance model holds.
+
+Remark. The optimality result is conditional on the stated variance model. The assumption that structural overlap inversely predicts representational variance is theoretically motivated in UTXO graphs because high-overlap neighbours often participate in similar spending structures or shared address-cluster patterns and are therefore expected to produce more consistent messages, but that relationship is not directly measured in the present study. The claim is that NOS weighting is variance-optimal if this model holds, not that it is universally optimal.
+
+Assumption. The derivation sums $Var(w_u h_u)$ terms across neighbours, which is valid under the assumption that the representations $\{h_u\}_{u \in S_m(v)}$ are mutually uncorrelated, namely $Cov(h_u, h_{u'}) = 0$ for $u \neq u'$. In financial transaction graphs, neighbouring nodes may be correlated through shared spending patterns, address-cluster membership, or local topological clustering. When positive covariance is present, the true aggregation variance exceeds the independence-based bound, and the optimality of NOS weights is weakened. The independence assumption is therefore an approximation that becomes less accurate in highly clustered subgraphs, although it remains a useful analytical simplification for the sparse regime studied here.
+
+A corollary follows immediately. Uniform aggregation becomes the best approach only when every overlap score remains exactly the same. The use of NOS weighting produces lower aggregation variance compared to uniform weighting when neighbours experience different overlap levels. The Section VI empirical variance reductions match the analytical expectation which leads to the introduction of sparse-regime analysis.
+
+\subsubsection*{Sparse-Regime Characterisation}
+
+The sparse regime for method M defines the graph state when M's structural signal starts to produce results that match a basic predictor's performance at decreasing mean degree values. The definition focuses on structural quality rather than on label composition alone. The current viewpoint suits Bitcoin transaction graphs because these graphs display weak overlap and diffusion and common-neighbour statistics.
+
+Proposition 3 provides a summary of the sparse-regime behavior that is specific to each method. BUDDY becomes unreliable when two-hop neighbourhoods are too small for accurate MinHash sketching. LPFormer becomes unreliable when Personalised PageRank mass cannot diffuse beyond a narrow local radius before teleportation. NCNC degenerates when most candidate pairs have no common neighbours. GraphSAGE remains operational but experiences increasing variance under uniform aggregation. NOS weighting functions without a need for complete support set because it performs normalisation on all existing neighbours in the data.
+
+The custom Bitcoin graph and the Elliptic benchmark both function within this sparse operational space. The proposition explains the observed baseline behaviour which shows both high variance and baseline performance that resembles random results in Section VI. The key implication is methodological: link-prediction models developed for denser social or citation graphs cannot be assumed to transfer unchanged to Bitcoin transaction graphs.
+
+\subsubsection*{Design Implications}
+
+Three design implications follow. First, deterministic structural weighting can be computed once on the train-only graph, which reduces online complexity. Second, no additional attention parameters are introduced, which improves sample efficiency under sparsity. Third, the weight values remain directly interpretable because each coefficient reflects explicit neighbourhood overlap. These implications motivate the architecture specified in the next subsection.
+
+\subsection{CryptoGraphNet Architecture}
+
+CryptoGraphNet maps the 166-dimensional transaction feature vector into a hidden representation, applies two layers of NOS-weighted neighbourhood aggregation, compresses the resulting embedding to 32 dimensions, and scores ordered transaction pairs through a directed four-component encoder followed by a multilayer perceptron. Each stage is defined formally below.
+
+The first stage projects the raw input feature vector into the hidden space used by the encoder.
+
+\begin{equation}
+h_v^{(0)}=\operatorname{BN}\left(\operatorname{ReLU}\left(W_0 x_v+b_0\right)\right)
+\tag{5}
+\label{eq:5}
+\end{equation}
+
+In Equation (5), $x_v$ denotes the input feature vector of node $v$, $W_0$ denotes the input projection matrix, and $b_0$ denotes the bias term. Batch normalisation and rectified linear activation stabilise optimisation before message passing begins. The next two equations define the NOS-weighted aggregation block.
+
+\begin{equation}
+m_v^{(k)}=\sum_{u\in S_m(v)} \hat{w}(v,u) W_{\text{msg}}^{(k)} h_u^{(k-1)}
+\tag{6}
+\label{eq:6}
+\end{equation}
+
+\begin{equation}
+h_v^{(k)}=\operatorname{BN}\left(\operatorname{ReLU}\left(W_{\text{self}}^{(k)} h_v^{(k-1)}+m_v^{(k)}+h_v^{(k-1)}\right)\right)
+\tag{7}
+\label{eq:7}
+\end{equation}
+
+Equation (6) defines the weighted message aggregated from the top-$m$ support neighbours, and Equation (7) defines the residual update at layer $k$. The matrix $W_msg^(k)$ transforms neighbour messages, while $W_self^(k)$ transforms the current node representation. The residual connection improves gradient flow and supports stable optimisation across stacked layers.
+
+\begin{equation}
+z_v=W_{\text{out}} h_v^{(K)}
+\tag{8}
+\label{eq:8}
+\end{equation}
+
+Equation (8) maps the final hidden representation to the embedding space used for pair scoring. The ordered pair encoder is then constructed from source and target embeddings.
+
+\begin{equation}
+p_{uv}=\left[z_u \,\|\, z_v \,\|\, \lvert z_u-z_v\rvert \,\|\, z_u\odot z_v\right]
+\tag{9}
+\label{eq:9}
+\end{equation}
+
+Equation (9) concatenates source information, target information, absolute difference, and element-wise interaction. The resulting vector preserves directionality and local compatibility information before decoding. A three-layer multilayer perceptron with ReLU activation and dropout converts $p_uv$ into the final link score. Figure \ref{fig:system_and_architecture} summarises the complete architecture and makes clear that the overlap weights are injected before the directed pair encoder rather than after pair construction.
+
+\subsection{Training Objective and Optimisation}
+
+\begin{equation}
+L=-\frac{1}{\lvert D_{\text{tr}}\rvert}\sum_{(u,v,y)\in D_{\text{tr}}}\left[y\log f(u,v)+(1-y)\log\left(1-f(u,v)\right)\right]
+\tag{10}
+\label{eq:10}
+\end{equation}
+
+Equation (10) defines the binary cross-entropy objective over the training pair set $D_tr$. Optimisation uses AdamW with learning rate $8 \times 10^(-4)$, weight decay $10^(-4)$, gradient clipping at 1.0, and early stopping with patience 7 and validation-AUC improvement threshold $5 \times 10^(-4)$. The decision threshold is selected on the validation set by maximising F1 and is then applied once to the held-out test scores. The complexity implications are summarised next.
+
+\subsection{Complexity Analysis}
+
+NOS precomputation requires one offline pass over the train-only graph and scales with mean degree and support size rather than with repeated online attention estimation. During each training epoch, the dominant operations are NOS-weighted aggregation over the support graph and multilayer-perceptron decoding over positive and negative edge pairs. On the 200,000-node working graph, measured runtime is approximately 1.2 seconds per epoch on an RTX 4060. The optimisation loop that realises this complexity profile is summarised in Section V.
+
+\section{Training Algorithm}
+
+Algorithm 1 summarises the training and evaluation procedure. The key optimisation is a single-encode, single-backward design in which node embeddings are computed once per epoch, pairwise logits are accumulated over the sampled edge set, and the parameters are updated through one backward pass. This design avoids inconsistent gradients across chunked graph re-encoding and aligns the implementation with the analytical structure introduced in Section IV.
+
+\begin{table}[t]
+\centering
+\caption{CryptoGraphNet condensed training procedure.}
+\label{alg:condensed_training}
+\begin{minipage}{0.95\linewidth}
+\small
+Algorithm 1. CryptoGraphNet condensed training procedure. Preprocessing: temporal split to G\_tr, balanced negative sampling, and NOS precomputation for S\_m(v) and w\_hat. Each epoch performs one graph encode, two NOS-weighted residual aggregation layers, directed pair encoding, BCE optimisation with a single backward pass, validation AUC monitoring, and early stopping. Final reporting uses the validation-selected threshold and the held-out test split.
+\end{minipage}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Hyperparameter configuration of CryptoGraphNet.}
+\label{tab:hyperparameters}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{c c c p{0.22\textwidth}}
+\toprule
+Hyperparameter & Symbol & Value & Description \\
+\midrule
+Hidden dimension & d\_h & 64 & NOS aggregation layer width \\
+Embedding dimension & d\_e & 32 & Node embedding size \\
+NOS top-m & m & 15 & Support neighbours within the stable plateau shown in Appendix B \\
+Aggregation layers & K & 2 & Depth of NOS message-passing stack \\
+Dropout rate & p & 0.30 & Applied in MLP decoder \\
+Learning rate & eta & 8e-4 & AdamW optimiser \\
+Weight decay & lambda & 1e-4 & L2 regularisation \\
+Neg. ratio / hard frac. & 1:1 / 0.20 &  & Balanced; 20\% common-neighbour hard negatives \\
+Early stop: patience/delta & P/delta & 7/5e-4 & Validation AUC improvement thresholds \\
+Gradient clip / tau* &  & 1.0/F1 & L2 norm ceiling; val-set threshold metric \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\section{Experimental Evaluation}
+
+\subsection{Datasets, Protocol, and Baselines}
+
+The primary evaluation uses the public Elliptic benchmark \cite{ref17}, which contains 203,769 transaction nodes, 234,355 directed edges, and 165 transaction attributes after preprocessing. The secondary evaluation uses a custom Bitcoin dataset with 200,000 nodes and 166 features. Five random seeds are used for both datasets, namely 42, 52, 62, 72, and 82. Using the same seeded protocol across the public and custom benchmarks keeps the stochastic comparison aligned while preserving the role of Elliptic as the primary reference benchmark. In both datasets, node labels are not used for the link-prediction objective.
+
+Baseline models are GraphSAGE \cite{ref8}, BUDDY \cite{ref10}, NCNC \cite{ref11}, and LPFormer \cite{ref12}. Each baseline is implemented under the same leakage-aware temporal split, negative-sampling protocol, and held-out evaluation procedure. Experiments are conducted on an Intel Core i9-13900HX system with 64 GB DDR5 memory and an NVIDIA RTX 4060 GPU with 8 GB VRAM. The configuration is intentionally modest in order to demonstrate that the proposed systems and modelling choices enable reproducible experimentation without high-performance computing infrastructure.
+
+Baseline configuration. All baseline models, GraphSAGE \cite{ref8}, BUDDY \cite{ref10}, NCNC \cite{ref11}, and LPFormer \cite{ref12}, are implemented using their published architectures and the final hyperparameter settings specified in the released code accompanying this study. Hidden dimensionality is set to 64 for all baselines to match CryptoGraphNet, enabling fair embedding-dimension comparison. Learning rate is fixed at $1 \times 10^{-3}$ for the baseline training runs, dropout is set to 0.3, and all baselines follow the same early stopping protocol as CryptoGraphNet: patience 7, validation-AUC improvement threshold $5 \times 10^{-4}$, and a maximum of 50 epochs. No additional hyperparameter search was conducted for any baseline; the same temporal split, negative-sampling protocol, and held-out evaluation procedure are applied uniformly across all models. Full configuration files for all baselines are provided in the released repository.
+
+Standard graph-learning adaptations for sparse graphs, specifically the addition of self-loops to the adjacency matrix, were not applied to any baseline model in this evaluation. The decision follows from the evaluation objective: the goal is to assess each architecture under the UTXO graph structure as constructed, not under a modified version that partially compensates for the structural properties being studied. Adding self-loops to NCNC, for example, would prevent the zero-vector collapse described in Section VII-C but would also alter the common-neighbour pooling mechanism from its published form. The evaluation therefore tests published architectures on the target graph without structural augmentation.
+
+The primary reported metrics are AUC, average precision, F1, accuracy, precision, and recall. AUC and average precision are computed from raw held-out scores, whereas threshold-dependent metrics use the validation-selected threshold applied once on the test set. Average precision is reported because it is informative under class imbalance and is directly comparable with recent financial graph-learning studies \cite{ref17}. This metric set supports both ranking-oriented and decision-oriented evaluation.
+
+\subsection{Paired Seed-Wise Comparison Framework}
+
+The statistical objective is to assess whether CryptoGraphNet yields higher AUC than each baseline across repeated Elliptic runs. A one-sided Wilcoxon signed-rank test is applied to the paired seed-wise AUC values. The test is used here only as a descriptive non-parametric comparison across repeated random initialisations on a fixed temporal split rather than as a formal cross-dataset significance test in the sense of Demšar \cite{ref19}. The seeded runs share the same underlying graph split and differ through random initialisation and optimisation trajectory; accordingly, the resulting $p$-values are reported as supportive descriptive evidence and should be interpreted cautiously. The null hypothesis states that the median paired seed-wise AUC difference is non-positive. Table IV reports the paired comparison summary.
+
+\begin{table}[H]
+\centering
+\caption{One-sided paired Wilcoxon comparisons for Elliptic AUC across five seeded runs, reported as descriptive evidence rather than as a formal cross-dataset significance test.}
+\label{tab:wilcoxon}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{p{0.18\textwidth} c c c c c c p{0.20\textwidth}}
+\toprule
+Comparison & Wins & Ties & Losses & Mean Delta AUC & p (one-sided) & Holm p & Conclusion \\
+\midrule
+vs BUDDY & 5 & 0 & 0 & +0.066 & 0.03125 & 0.12500 & Descriptive advantage; not Holm-significant \\
+vs NCNC & 5 & 0 & 0 & +0.130 & 0.03125 & 0.12500 & Descriptive advantage; not Holm-significant \\
+vs LPFormer & 5 & 0 & 0 & +0.104 & 0.03125 & 0.12500 & Descriptive advantage; not Holm-significant \\
+vs GraphSAGE & 4 & 0 & 1 & +0.108 & 0.06250 & 0.12500 & Descriptive advantage; one counterexample seed \\
+\bottomrule
+\end{tabular}
+}
+\end{table}
+
+\subsection{Primary Results: Elliptic Five-Seed Evaluation}
+
+\begin{table}[t]
+\centering
+\caption{Five-seed performance on the Elliptic dataset, reported as mean $\pm$ standard deviation.}
+\label{tab:elliptic_results}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{c c c p{0.22\textwidth}}
+\toprule
+Model & AUC $\pm$ Std & F1 $\pm$ Std & AUPRC $\pm$ Std \\
+\midrule
+CryptoGraphNet & 0.851 $\pm$ 0.013 & 0.800 $\pm$ 0.011 & 0.819 $\pm$ 0.016 \\
+NOS-heuristic & 0.500 $\pm$ 0.000 & 0.000 $\pm$ 0.000 & 0.500 $\pm$ 0.000 \\
+BUDDY & 0.785 $\pm$ 0.022 & 0.763 $\pm$ 0.015 & 0.754 $\pm$ 0.020 \\
+LPFormer & 0.747 $\pm$ 0.018 & 0.727 $\pm$ 0.008 & 0.734 $\pm$ 0.015 \\
+GraphSAGE & 0.743 $\pm$ 0.064 & 0.746 $\pm$ 0.037 & 0.721 $\pm$ 0.052 \\
+NCNC & 0.722 $\pm$ 0.039 & 0.723 $\pm$ 0.018 & 0.713 $\pm$ 0.023 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+Table V shows that CryptoGraphNet achieves the highest mean AUC, F1, and AUPRC on the Elliptic benchmark while maintaining low seed-wise AUC variability. The added NOS-heuristic row clarifies that raw first-hop Dice overlap, used directly as a deterministic predictor, remains at chance level under the temporal hold-out protocol. Among the learned baselines, BUDDY is the strongest competitor on Elliptic, followed by LPFormer and GraphSAGE, yet CryptoGraphNet retains clear ranking margins over each of them and also improves upon NCNC. The result pattern is therefore consistent with the claim that deterministic overlap is most effective when it guides message passing rather than when it is used as the final prediction score.
+
+The primary conclusion from the Elliptic benchmark is not only that CryptoGraphNet attains the strongest mean ranking performance, but also that the performance distribution remains stable across repeated runs. For regulated applications, that combination of accuracy and reliability is more meaningful than a single best-seed result. The secondary custom-dataset results provide an external consistency check for that conclusion.
+
+\subsection{Secondary Results: Custom Dataset, Fixed Baselines}
+
+Table VI reports the custom-dataset results across five seeds. The same seeded protocol is used on both benchmarks, yet the custom experiment still functions as supporting consistency evidence rather than as the primary reference setting because Elliptic remains the established public benchmark in this literature. The rank ordering remains unchanged because CryptoGraphNet attains the highest AUC and F1.
+
+\begin{table}[t]
+\centering
+\caption{Five-seed performance on the custom Bitcoin transaction dataset, reported as mean $\pm$ standard deviation.}
+\label{tab:custom_results}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{c c c p{0.22\textwidth}}
+\toprule
+Model & AUC $\pm$ Std & F1 $\pm$ Std & AUPRC $\pm$ Std \\
+\midrule
+CryptoGraphNet & 0.884 $\pm$ 0.008 & 0.863 $\pm$ 0.008 & 0.829 $\pm$ 0.016 \\
+NOS-heuristic & 0.500 $\pm$ 0.000 & 0.000 $\pm$ 0.000 & 0.500 $\pm$ 0.000 \\
+NCNC & 0.574 $\pm$ 0.126 & 0.721 $\pm$ 0.057 & 0.514 $\pm$ 0.098 \\
+GraphSAGE & 0.624 $\pm$ 0.240 & 0.766 $\pm$ 0.083 & 0.589 $\pm$ 0.176 \\
+BUDDY & 0.629 $\pm$ 0.210 & 0.750 $\pm$ 0.068 & 0.583 $\pm$ 0.147 \\
+LPFormer & 0.528 $\pm$ 0.098 & 0.696 $\pm$ 0.034 & 0.489 $\pm$ 0.051 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+The custom-dataset results reinforce two patterns already visible on Elliptic. First, the deterministic NOS-heuristic baseline remains at chance level, which confirms that direct first-hop overlap is not a competitive final predictor in this sparse regime. Second, the learned models separate clearly above that heuristic floor, with CryptoGraphNet retaining the strongest AUC, F1, and AUPRC across the five seeded runs. GraphSAGE and BUDDY remain unstable across seeds, whereas NCNC and LPFormer continue to deteriorate when the common-neighbour and diffusion signals become weak. The results therefore indicate that performance on Bitcoin UTXO transaction graphs depends strongly on structural suitability in addition to architectural design and parameter count.
+
+NCNC serves a diagnostic purpose in the custom setting because its failure mode exists as a mechanistic explanation. The model combines shared-neighbour embeddings which exist between a candidate pair. The pooling term reaches a constant zero vector when shared neighbours become mostly absent which results in the decoder input losing its distinctive ability to distinguish between different inputs. The result demonstrates weak performance through a specific example which shows why social and citation graph methods fail to perform on sparse Bitcoin transaction graphs. Figure 2 and Figure 3 show the visual representation of this cross-model contrast.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\linewidth]{figures/fig2_custom_auc_f1.png}
+\caption{AUC and F1 comparison on the custom Bitcoin dataset. CryptoGraphNet attains the strongest score on both metrics.}
+\label{fig:custom_auc_f1}
+\end{figure}
+
+The proposed model shows better ranking performance and improved thresholded retrieval performance when compared to baseline results on the custom graph according to Figure \ref{fig:custom_auc_f1}. The concurrent AUC and F1 improvement reveals that the benefit extends beyond a single decision threshold.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\linewidth]{figures/fig3_cross_dataset_auc.png}
+\caption{Cross-dataset AUC comparison for the custom Bitcoin dataset and the Elliptic benchmark.}
+\label{fig:cross_dataset_auc}
+\end{figure}
+
+The ranking advantage remains intact when testing differently constructed Bitcoin UTXO datasets according to the results shown in Figure \ref{fig:cross_dataset_auc}. The AUC values from custom testing and Elliptic testing demonstrate strong agreement, which indicates that NOS weighting identifies a structural signal that remains stable across different ledger-derived graph constructions rather than merely fitting a single dataset implementation.
+
+
+\subsection{Discriminative Curves and Convergence}
+
+The three figures 4 5 and 6 present additional evidence which supports the results shown in the main tables. The radar chart shows which metrics showed the highest performance on the custom dataset while the ROC and precision-recall curves show how ranking quality developed at different thresholds and the convergence plot displays how the optimization process progressed. Collectively, these figures indicate that the performance gain is not confined to a single threshold or a single metric. The corresponding captions are listed below for direct reference.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\linewidth]{figures/fig4_radar.png}
+\caption{Multi-metric radar comparison on the custom Bitcoin dataset.}
+\label{fig:radar}
+\end{figure}
+
+Figure \ref{fig:radar} confirms that the performance advantage is distributed across multiple evaluation criteria rather than driven by a single favourable metric. The outer envelope associated with CryptoGraphNet indicates stronger balance among discrimination, calibration-sensitive retrieval, and thresholded classification behaviour.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\linewidth]{figures/fig5_roc_pr.png}
+\caption{ROC and precision-recall curves on the custom Bitcoin dataset.}
+\label{fig:roc_pr}
+\end{figure}
+
+Figure \ref{fig:roc_pr} demonstrates that the superiority of CryptoGraphNet is preserved across the full operating range of decision thresholds. The higher ROC and precision-recall traces indicate better pair ranking under both class-balanced and positive-class-focused evaluation perspectives.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\linewidth]{figures/fig6_convergence.png}
+\caption{Training convergence of CryptoGraphNet and GraphSAGE on the custom Bitcoin dataset.}
+\label{fig:convergence}
+\end{figure}
+
+Figure \ref{fig:convergence} shows that the proposed model reaches a strong validation regime much earlier than GraphSAGE. That earlier stabilisation is consistent with the argument that deterministic overlap weighting narrows the effective hypothesis space and reduces optimisation variance under sparse graph structure.
+
+\section{Discussion}
+
+\subsection{Why NOS Weighting Produces Faster and More Stable Convergence}
+
+The discussion objective in this subsection is to explain why deterministic overlap weighting improves optimisation stability. NOS weighting concentrates aggregation mass on structurally similar neighbours and removes the need to estimate edge-specific attention under weak local signal. That property stabilises the effective message distribution seen by the encoder across epochs. The empirical consequence is visible in the much smaller standard deviation of CryptoGraphNet relative to GraphSAGE on Elliptic. Faster convergence is thus interpreted as an optimisation effect induced by a domain-aligned structural prior rather than by decoder complexity alone.
+
+A deterministic NOS-only heuristic baseline was evaluated by assigning each candidate pair the Dice-style overlap score measured on the train-only graph and applying a fixed threshold of 0.5 at test time. On both the Elliptic benchmark and the custom transaction graph, the resulting standalone heuristic yields AUC 0.500, AUPRC 0.500, and F1 0.000 because the vast majority of held-out candidate pairs have zero first-hop overlap in the train graph. The empirical comparison therefore confirms the intended role of NOS within CryptoGraphNet: the overlap score is useful as an internal structural prior for message weighting, but not as a sufficient final predictor on its own. This result is consistent with Liben-Nowell and Kleinberg \cite{ref18}, who showed that raw structural similarity heuristics are weaker than learned encoders for link prediction.
+
+\subsection{Robustness Across Bitcoin UTXO Dataset Constructions}
+
+Both datasets originate from the same underlying Bitcoin blockchain ledger, with the Elliptic benchmark using address-cluster-level nodes and the custom dataset using transaction-level nodes. The results therefore demonstrate robustness to different data construction methodologies, temporal sampling windows, and node-granularity choices within the UTXO spending model, not cross-network or cross-domain generalisation in the broad sense. The consistent AUC advantage across both representations indicates that NOS captures a structural signal that is stable across Bitcoin UTXO graph construction choices rather than a dataset-specific artefact. Extension to account-based blockchains such as Ethereum, where the UTXO spending topology does not apply, would require separate evaluation and is identified as future work.
+
+\subsection{A Taxonomy of Sparsity-Induced Collapse}
+
+The repeated five-seed evaluation reveals a differentiated pattern of sparsity sensitivity across the baseline models. Table VII summarises the dominant mechanism for each method and links that mechanism to the structural threshold analysis introduced in Section IV. The table is intended as an analytical synthesis rather than as an isolated descriptive summary.
+
+\begin{table}[H]
+\centering
+\caption{Mechanistic taxonomy of sparsity-induced collapse across baseline methods.}
+\label{tab:taxonomy}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabularx}{\textwidth}{l c X p{0.24\textwidth}}
+\toprule
+Model & Elliptic AUC Std & Collapse Mechanism & Sparse Regime Threshold Violated \\
+\midrule
+CryptoGraphNet & 0.013 & None   NOS normalises over available neighbours & No threshold (graceful degradation) \\
+NCNC & 0.039 & CN pooling $\rightarrow$ zero vector when shared neighbours = 0 & T\_NCNC = 2; both datasets below \\
+BUDDY & 0.022 & MinHash sketch $\rightarrow$ noisy summaries when 2-hop support remains thin & T\_BUDDY $\approx$ 11; both datasets below \\
+GraphSAGE & 0.064 & Uniform sampling variance grows as O(1/d\_bar) & No hard threshold; variance increases as d\_bar decreases \\
+LPFormer & 0.018 & PPR mass remains local; top-k diffusion context becomes weak & T\_LPFormer $\approx$ 7; both datasets below \\
+\bottomrule
+\end{tabularx}
+}
+\end{table}
+
+Lower AUC standard deviation indicates more reliable prediction across repeated graph samples and random seeds. The variance pattern in Table VII should therefore be interpreted jointly with the mean performance reported in Table V and Table VI.
+
+The taxonomy has methodological significance beyond the present benchmark. Before deploying a neighbourhood-dependent graph model on a Bitcoin UTXO transaction graph, the mean degree and overlap structure should be compared with the signal requirements of the candidate architecture. Methods that implicitly assume neighbourhood richness may exhibit unstable behaviour even when implementation quality is high. CryptoGraphNet avoids that failure mode by normalising over the neighbours that are actually available. The limitations of the present study remain important and are discussed next.
+
+\subsection{Limitations}
+
+Four limitations should be acknowledged. First, the graph is treated as static during training, which omits richer temporal dependence beyond chronological splitting. Second, privacy-enhancing technologies such as CoinJoin and Lightning-related off-chain activity reduce the observability of the underlying UTXO structure, which may weaken overlap-based signals. Third, the mechanistic explanation for baseline collapse proposed in Proposition 3, namely that structural sparsity is the primary driver, is not causally tested. Confirming that hypothesis would require evaluating the same baselines on denser Bitcoin subgraphs or on artificially densified UTXO graphs and observing whether performance recovers. Fourth, the present revision reports five seeds per benchmark, which improves reproducibility over a single-run evaluation but still offers only limited statistical depth for corrected significance testing. These limitations motivate future work on temporal extensions, density-controlled validation experiments, richer cross-chain evaluation, and broader repeated benchmarking.
+
+\section{Conclusion}
+
+CryptoGraphNet introduces a Neighbourhood Overlap Score weighted graph neural network for link prediction on sparse Bitcoin transaction graphs. The empirical study shows stronger ranking performance and lower seed-to-seed variability than GraphSAGE, BUDDY, NCNC, and LPFormer on the primary Elliptic benchmark. The added NOS-only baseline remains at chance level, which clarifies that structural overlap is most effective when used as an internal aggregation prior rather than as a standalone edge score. The methodological contribution extends beyond accuracy because the leakage-aware temporal evaluation protocol, repeated seeded runs, and sparse-regime analysis clarify why several established link-prediction architectures become unreliable in the Bitcoin UTXO setting. Stable performance across the Elliptic benchmark and the custom transaction-level dataset indicates robustness across independently constructed Bitcoin UTXO spending graphs with different node granularities and temporal sampling windows. The findings are specific to the UTXO spending topology; generalisation to account-based blockchain networks or traditional financial graphs is identified as future work.
+
+\FloatBarrier
+\clearpage
+\section*{References}
+\begin{thebibliography}{99}
+\bibitem{ref1} Alghamdi, T. A., Khalid, R., \& Javaid, N. (2024). A survey of blockchain based systems: Scalability issues and solutions, applications and future challenges. IEEE Access, 12, 79626--79651.
+\bibitem{ref2} Chainalysis. (2024). The 2024 Crypto Crime Report. \url{https://www.chainalysis.com/reports/2024-crypto-crime-report/}
+\bibitem{ref3} Lee, S., Kim, J., Seo, M., Na, S. H., Shin, S., \& Kim, J. (2024). CENSor: Detecting illicit bitcoin operation via GCN-based hyperedge classification. IEEE Access, 12, 152330--152346.
+\bibitem{ref4} Karim, M. R., Hermsen, F., Chala, S. A., De Perthuis, P., \& Mandal, A. (2024). Scalable semi-supervised graph learning techniques for anti money laundering. IEEE Access, 12, 50012--50029.
+\bibitem{ref5} Schnoering, H., \& Vazirgiannis, M. (2025). Bitcoin research with a transaction graph dataset. Scientific Data, 12(1), 404.
+\bibitem{ref6} Uloli, T., Sowmiya, K., Vedhakalaivani, P., \& Nathiyaa, R. (2023). A survey on Bitcoin deanonymization. In Proceedings of the 2023 2nd International Conference on Advancements in Electrical, Electronics, Communication, Computing and Automation (ICAECA) (pp. 1--5). IEEE.
+\bibitem{ref7} Venčkauskas, A., Grigaliūnas, Š., Pocius, L., Brūzgienė, R., \& Romanovs, A. (2024). Machine learning in money laundering detection over blockchain technology. IEEE Access, 13, 7555--7573.
+\bibitem{ref8} Hamilton, W., Ying, Z., \& Leskovec, J. (2017). Inductive representation learning on large graphs. Advances in Neural Information Processing Systems, 30.
+\bibitem{ref9} Veličković, P. (2023). Everything is connected: Graph neural networks. Current Opinion in Structural Biology, 79, 102538.
+\bibitem{ref10} Chamberlain, B. P., Shirobokov, S., Rossi, E., Frasca, F., Markovich, T., Hammerla, N., Bronstein, M. M., \& Hansmire, M. (2023). Graph neural networks for link prediction with subgraph sketching. In Proceedings of the International Conference on Learning Representations (ICLR).
+\bibitem{ref11} Wang, X., Yang, H., \& Zhang, M. (2024). Neural common neighbor with completion for link prediction. In Proceedings of the International Conference on Learning Representations (ICLR).
+\bibitem{ref12} Shomer, H., Ma, Y., Mao, H., Li, J., Wu, B., \& Tang, J. (2024). LPFormer: An adaptive graph transformer for link prediction. In Proceedings of the 30th ACM SIGKDD Conference on Knowledge Discovery and Data Mining (pp. 2686--2698).
+\bibitem{ref13} Apache Software Foundation. (2024). Apache Parquet Documentation. \url{https://parquet.apache.org/docs/}
+\bibitem{ref14} Apache Software Foundation. (2024). Apache Arrow Documentation. \url{https://arrow.apache.org/docs/}
+\bibitem{ref15} Menezes, R. S., \& Raimir Filho, H. (2025). Investigating the robustness of graph neural networks to data drift: A case study on financial transaction data. IEEE Access.
+\bibitem{ref16} Platonov, O., Kuznedelev, D., Diskin, M., Babenko, A., \& Prokhorenkova, L. (2023). A critical look at the evaluation of GNNs under heterophily: Are we really making progress? arXiv preprint arXiv:2302.11640.
+\bibitem{ref17} Weber, M., Domeniconi, G., Chen, J., Weidele, D. K. I., Bellei, C., Robinson, T., \& Leiserson, C. E. (2019). Anti-money laundering in Bitcoin: Experimenting with graph convolutional networks for financial forensics. arXiv preprint arXiv:1908.02591.
+\bibitem{ref18} Liben-Nowell, D., \& Kleinberg, J. (2003). The link prediction problem for social networks. In Proceedings of the Twelfth International Conference on Information and Knowledge Management (pp. 556--559).
+\bibitem{ref19} Demšar, J. (2006). Statistical comparisons of classifiers over multiple data sets. Journal of Machine Learning Research, 7, 1--30.
+\bibitem{ref20} Rossi, E., Chamberlain, B., Frasca, F., Eynard, D., Monti, F., \& Bronstein, M. (2020). Temporal graph networks for deep learning on dynamic graphs. arXiv preprint arXiv:2006.10637.
+\bibitem{ref21} Yang, Q., Liu, Y., Chen, T., \& Tong, Y. (2019). Federated machine learning: Concept and applications. ACM Transactions on Intelligent Systems and Technology, 10(2), 1--19.
+\bibitem{ref22} Dice, L. R. (1945). Measures of the amount of ecologic association between species. Ecology, 26(3), 297--302.
+\bibitem{ref23} Sorenson, T. (1948). A method of establishing groups of equal amplitude in plant sociology based on similarity of species content and its application to analyses of the vegetation on Danish commons. Biologiske Skrifter, 5, 1--34.
+\bibitem{ref24} Hu, W., Fey, M., Zitnik, M., Dong, Y., Ren, H., Liu, B., \& Leskovec, J. (2020). Open graph benchmark: Datasets for machine learning on graphs. Advances in Neural Information Processing Systems, 33, 22118--22133.
+\bibitem{ref25} Zhang, M., \& Chen, Y. (2018). Link prediction based on graph neural networks. Advances in Neural Information Processing Systems, 31.
+\bibitem{ref26} Yun, S., Kim, S., Lee, J., Kang, J., \& Kim, H. J. (2021). Neo-GNNs: Neighborhood overlap-aware graph neural networks for link prediction. Advances in Neural Information Processing Systems, 34, 13683--13694.
+\bibitem{ref27} Zhao, L., Song, Y., Zhang, C., Liu, Y., Wang, P., Lin, T., \& Li, H. (2019). T-GCN: A temporal graph convolutional network for traffic prediction. IEEE Transactions on Intelligent Transportation Systems, 21(9), 3848--3858.
+\bibitem{ref28} Skarding, J., Gabrys, B., \& Musial, K. (2021). Foundations and modeling of dynamic networks using dynamic graph neural networks: A survey. IEEE Access, 9, 79143--79168.
+\bibitem{ref29} Raasveldt, M., \& Mühleisen, H. (2019). DuckDB: An embeddable analytical database. In Proceedings of the 2019 International Conference on Management of Data (pp. 1981--1984).
+\bibitem{ref30} Bitcoin Core Developers. (2023). Bitcoin Core v25.0 Release (Version 25.0) [Software release]. GitHub. \url{https://github.com/bitcoin/bitcoin/releases/tag/v25.0}
+\bibitem{ref31} Vitter, J. S. (1985). Random sampling with a reservoir. ACM Transactions on Mathematical Software, 11(1), 37--57.
+\bibitem{ref32} Li, Z., \& He, E. (2023). Graph neural network-based Bitcoin transaction tracking model. IEEE Access, 11, 62109--62120. \url{https://doi.org/10.1109/ACCESS.2023.3288026}
+\end{thebibliography}
+
+\appendix
+\renewcommand{\thetable}{\Alph{section}\arabic{table}}
+\renewcommand{\thefigure}{\Alph{section}\arabic{figure}}
+
+\section{Feature Engineering, 51 Core Features}
+\setcounter{table}{0}
+
+The 51 core features are expanded to 166 total features through pairwise interaction terms and polynomial ratio features. The repository is publicly available at \url{https://github.com/sagarkorde/CryptoGraphNet} and contains the exact transaction identifiers for the sampled custom dataset, the temporal strata boundaries used for stratified sampling, the constructed graph in edge-list format, all feature engineering SQL scripts, and the seeded Elliptic checkpoints reported in the present revision.
+
+The appendix documents the 51 core transaction features used to construct the expanded 166-feature matrix. The feature inventory is included to support reproducibility and to clarify the protocol-level information made available to all benchmark models.
+
+\setlength{\LTpre}{0pt}
+\setlength{\LTpost}{0pt}
+\begin{longtable}{p{0.08\textwidth} p{0.20\textwidth} p{0.17\textwidth} p{0.10\textwidth} p{0.35\textwidth}}
+\caption{Complete specification of the 51 core transaction features used in the custom Bitcoin dataset.}\label{tab:feature_inventory}\\
+\toprule
+ID & Feature Name & Category & Type & Description \\
+\midrule
+\endfirsthead
+\toprule
+ID & Feature Name & Category & Type & Description \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+F01 & norm\_block\_height & Temporal & Float & Block height normalised to [0,1] using the minimum and maximum block heights observed exclusively within the training split; validation and test transactions are clipped to [0,1] using the same training-derived bounds to prevent temporal leakage \\
+F02 & hour\_of\_day & Temporal & Int & Block timestamp hour (0-23) \\
+F03 & day\_of\_week & Temporal & Int & Day index (0=Mon, 6=Sun) \\
+F04 & month & Temporal & Int & Month index (1-12) \\
+F05 & year\_norm & Temporal & Float & Year normalised to [0,1] \\
+F06 & version & Tx metric & Int & Bitcoin protocol version field \\
+F07 & locktime & Tx metric & Int & Transaction locktime value \\
+F08 & size\_bytes & Tx metric & Int & Raw transaction size in bytes \\
+F09 & vsize\_bytes & Tx metric & Int & Virtual size (SegWit-adjusted) \\
+F10 & weight & Tx metric & Int & Transaction weight units \\
+F11 & input\_count & Tx metric & Int & Number of inputs (UTXOs consumed) \\
+F12 & output\_count & Tx metric & Int & Number of outputs (UTXOs created) \\
+F13 & total\_input\_value & Tx metric & Float & Sum of input values (BTC) \\
+F14 & total\_output\_value & Tx metric & Float & Sum of output values (BTC) \\
+F15 & fee & Tx metric & Float & Miner fee (BTC): inputs - outputs \\
+F16 & fee\_rate\_spb & Derived & Float & Fee rate (satoshis per byte) \\
+F17 & fee\_rate\_spvb & Derived & Float & Fee rate (satoshis per virtual byte) \\
+F18 & input\_address\_count & Address & Int & Unique input address count \\
+F19 & output\_address\_count & Address & Int & Unique output address count \\
+F20 & total\_address\_count & Address & Int & Total unique addresses \\
+F21 & address\_reuse\_rate & Address & Float & Fraction of reused output addresses \\
+F22 & input\_output\_ratio & Derived & Float & input\_count / max(1, output\_count) \\
+F23 & value\_difference & Derived & Float & total\_input - total\_output (= fee) \\
+F24 & mean\_input\_value & Derived & Float & total\_input / max(1, input\_count) \\
+F25 & mean\_output\_value & Derived & Float & total\_output / max(1, output\_count) \\
+F26 & max\_output\_value & Derived & Float & Largest single output (BTC) \\
+F27 & min\_output\_value & Derived & Float & Smallest single output (BTC) \\
+F28 & value\_entropy & Derived & Float & Shannon entropy of output value distribution \\
+F29 & input\_dominance & Derived & Float & max\_input / max(1, total\_input) \\
+F30 & output\_dominance & Derived & Float & max\_output / max(1, total\_output) \\
+F31 & segwit\_adoption & Derived & Float & Fraction of inputs using any SegWit type \\
+F32 & is\_self\_transfer & Pattern & Binary & 1 if all inputs/outputs share same address \\
+F33 & is\_consolidation & Pattern & Binary & 1 if input\_count>=3 and output\_count<=2 \\
+F34 & is\_distribution & Pattern & Binary & 1 if input\_count<=2 and output\_count>=5 \\
+F35 & is\_p2p & Pattern & Binary & 1 if input\_count==1 and output\_count<=2 \\
+F36 & is\_batch\_payment & Pattern & Binary & 1 if input\_count<=2 and output\_count>=5 \\
+F37 & is\_coinjoin\_like & Pattern & Binary & 1 if equal-value outputs and input\_count>=3 \\
+F38 & mixed\_script\_types & Pattern & Binary & 1 if multiple input script types present \\
+F39 & has\_p2pk\_input & Script & Binary & P2PK script in any input \\
+F40 & has\_p2pkh\_input & Script & Binary & P2PKH script in any input \\
+F41 & has\_p2sh\_input & Script & Binary & P2SH script in any input \\
+F42 & has\_p2wpkh\_input & Script & Binary & P2WPKH (SegWit v0 key) in any input \\
+F43 & has\_p2wsh\_input & Script & Binary & P2WSH (SegWit v0 script) in any input \\
+F44 & has\_taproot\_input & Script & Binary & Taproot (SegWit v1) in any input \\
+F45 & has\_p2pk\_output & Script & Binary & P2PK script in any output \\
+F46 & has\_p2pkh\_output & Script & Binary & P2PKH script in any output \\
+F47 & has\_p2sh\_output & Script & Binary & P2SH script in any output \\
+F48 & has\_p2wpkh\_output & Script & Binary & P2WPKH in any output \\
+F49 & has\_p2wsh\_output & Script & Binary & P2WSH in any output \\
+F50 & has\_taproot\_output & Script & Binary & Taproot in any output \\
+F51 & multisig\_indicator & Script & Binary & P2SH or P2WSH encoding a multisig redeem script \\
+\end{longtable}
+
+\clearpage
+\section{Full Algorithm and NOS Top-m Sensitivity}
+\setcounter{table}{0}
+\setcounter{figure}{0}
+
+\subsection{Full Training Algorithm}
+
+\begin{table}[H]
+\centering
+\caption{Full training and evaluation procedure.}
+\label{alg:full_training}
+\begin{minipage}{0.95\linewidth}
+\small
+\textbf{Algorithm 1 (full): CryptoGraphNet Training and Evaluation}
+
+\textbf{Input:} $G=(V,E,X)$, hyperparameters $(m,d_h,d_e,\eta,\lambda,P,\delta)$
+
+\textbf{Output:} Trained model $f(\cdot,\cdot)$; test AUC, F1, AP
+
+\medskip
+\textbf{Preprocessing, offline before training}
+
+\begin{enumerate}
+\item $(E_{tr},E_{val},E_{te}) \leftarrow TemporalSplit(G, 0.80, 0.10, 0.10)$
+\item $G_{tr} \leftarrow Subgraph(G, E_{tr})$ \hfill [train-only graph; no test leakage]
+\item $E_{tr}^{-} \leftarrow SampleNegatives(G_{tr}, \gamma = 0.20)$ \hfill [20\% hard, 80\% random negatives]
+\item $NOS(v,u) \leftarrow 2|N(v)\cap N(u)| / (|N(v)|+|N(u)|)$ for all $(v,u) \in E_{tr}$ \hfill [Dice]
+\item $S_m(v) \leftarrow TopM(NOS, m)$ for each $v \in V$
+\item $\hat{w}(v,u) \leftarrow NOS(v,u) / \sum_{u'} NOS(v,u')$ for $u \in S_m(v)$
+\end{enumerate}
+
+\textbf{Initialisation}
+
+\begin{enumerate}
+\setcounter{enumi}{6}
+\item Randomly initialise $\theta = (W_0, W_{self}^{(k)}, W_{msg}^{(k)}, W_{out}, W_{MLP})$
+\item $best\_val\_AUC \leftarrow 0$; $\theta^{*} \leftarrow \theta$; $wait \leftarrow 0$
+\end{enumerate}
+
+\textbf{Training loop}
+
+\begin{enumerate}
+\setcounter{enumi}{8}
+\item for $epoch = 1, 2, \ldots, MaxEpochs$ do
+\item \hspace{1.5em} $h_v^{(0)} \leftarrow BN(ReLU(W_0 x_v))$ for all $v$ \hfill [single encode per epoch]
+\item \hspace{1.5em} for $k = 1, 2$ do \hfill [NOS-weighted residual aggregation layers]
+\item \hspace{3em} $m_v \leftarrow \sum_{u \in S_m(v)} \hat{w}(v,u)\cdot W_{msg}^{(k)} \cdot h_u^{(k-1)}$
+\item \hspace{3em} $h_v^{(k)} \leftarrow BN(ReLU(W_{self}^{(k)} \cdot h_v^{(k-1)} + m_v + h_v^{(k-1)}))$
+\item \hspace{1.5em} end for
+\item \hspace{1.5em} $z_v \leftarrow W_{out} \cdot h_v^{(2)}$ for all $v$
+\item \hspace{1.5em} $all\_logits \leftarrow [\ ]$
+\item \hspace{1.5em} for $(u,v,y) \in Shuffle(E_{tr} \cup E_{tr}^{-})$ do
+\item \hspace{3em} $p_{uv} \leftarrow [z_u \| z_v \| |z_u-z_v| \| z_u \odot z_v]$
+\item \hspace{3em} $all\_logits.append(\sigma(MLP(p_{uv})))$
+\item \hspace{1.5em} end for
+\item \hspace{1.5em} $L \leftarrow BCE(cat(all\_logits), y)$ \hfill [single loss, no retain\_graph]
+\item \hspace{1.5em} $\theta \leftarrow AdamW\text{-}Update(\nabla L, \eta, \lambda)$ \hfill [single backward pass]
+\item \hspace{1.5em} $val\_AUC \leftarrow Evaluate(f, E_{val}, E_{val}^{-})$
+\item \hspace{1.5em} if $val\_AUC > best\_val\_AUC + \delta$ then
+\item \hspace{3em} $best\_val\_AUC \leftarrow val\_AUC$; $\theta^{*} \leftarrow \theta$; $wait \leftarrow 0$
+\item \hspace{1.5em} else
+\item \hspace{3em} $wait \leftarrow wait + 1$
+\item \hspace{3em} if $wait \geq P$ then break \hfill [early stopping]
+\item \hspace{1.5em} end if
+\item end for
+\end{enumerate}
+
+\textbf{Evaluation}
+
+\begin{enumerate}
+\setcounter{enumi}{30}
+\item Load $\theta^{*}$ \hfill [best validation checkpoint]
+\item $\tau^{*} \leftarrow \arg\max_{\tau} F1(f, E_{val}^{+}, E_{val}^{-}, \tau)$ \hfill [validation-set threshold]
+\item Report AUC, F1, AP, Accuracy, Precision, Recall on $E_{te}$ with $\tau^{*}$
+\end{enumerate}
+\end{minipage}
+\end{table}
+
+\subsection{NOS Top-m Sensitivity, Single-Seed Diagnostic}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\linewidth]{figures/figB1_nos_ablation.png}
+\caption{Sensitivity of CryptoGraphNet to the support-size hyperparameter $m$ on the single-seed diagnostic run. Peak performance occurs near $m = 15$, while values above 20 dilute the structural signal with low-overlap neighbours.}
+\label{fig:nos_sensitivity}
+\end{figure}
+
+The graph in Figure \ref{fig:nos_sensitivity} shows that performance remains consistent throughout the moderate support-size range, with peak results occurring at the $m = 15$ point. The sensitivity profile supports the selection of $m = 15$ as a stable central value rather than as a uniquely optimal setting. The appendix considers this diagnostic as a practical hyperparameter study because its base evaluation uses only one seed instead of complete inferential ablation. The appendix thus closes the methodological documentation of the proposed framework.
+
+\end{document}

@@ -97,9 +97,8 @@ except ImportError:
 warnings.filterwarnings("ignore", category=UserWarning)
 warnings.filterwarnings("ignore", category=FutureWarning)
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-ROOT_DIR = PROJECT_ROOT
-PIPELINE_VERSION = "q1_crypto_fix_v4_opt"
+ROOT_DIR = Path(__file__).resolve().parent
+PIPELINE_VERSION = "q1_crypto_fix_v5_trainscale"
 
 
 def versioned_key(name: str) -> str:
@@ -108,6 +107,10 @@ def versioned_key(name: str) -> str:
 
 def seeded_versioned_key(name: str, run_seed: int) -> str:
     return versioned_key(f"{name}_seed{run_seed}")
+
+
+def graph_build_key() -> str:
+    return versioned_key("graph_build")
 
 
 def graph_content_hash(train_edges: np.ndarray, num_nodes: int) -> str:
@@ -137,9 +140,9 @@ def build_train_only_graph(dataset: Dict) -> nx.DiGraph:
 # ─────────────────────────────────────────────────────────────────────────────
 CFG = {
     # ── Paths ──────────────────────────────────────────────────────────────
-    "dataset_path"  : str(PROJECT_ROOT / "datasets" / "custom" / "Dataset.parquet"),
-    "output_dir"    : str(PROJECT_ROOT / "benchmark_results"),
-    "checkpoint_dir": str(PROJECT_ROOT / "benchmark_checkpoints"),
+    "dataset_path"  : str(ROOT_DIR / "Dataset.parquet"),
+    "output_dir"    : str(ROOT_DIR / "benchmark_results"),
+    "checkpoint_dir": str(ROOT_DIR / "benchmark_checkpoints"),
 
     # ── Hardware limits ────────────────────────────────────────────────────
     "max_ram_gb"    : 50,           # stay under 50 GB RAM
@@ -431,12 +434,13 @@ def build_graph(df: pd.DataFrame, ckpt: Checkpoint) -> Tuple[nx.DiGraph, np.ndar
 
     Returns:
         G           — NetworkX DiGraph (nodes = transaction indices 0..N-1)
-        feat_matrix — np.ndarray [N, F] of normalised node features
+        feat_matrix — np.ndarray [N, F] of raw non-temporal node features
         meta        — dict with column mappings for later use
     """
-    if ckpt.done("graph_build"):
-        log.info("Checkpoint found: graph_build — loading cached graph ...")
-        obj = ckpt.load_obj("graph_build")
+    graph_key = graph_build_key()
+    if ckpt.done(graph_key):
+        log.info(f"Checkpoint found: {graph_key} — loading cached graph ...")
+        obj = ckpt.load_obj(graph_key)
         return obj["G"], obj["feat_matrix"], obj["meta"]
 
     log.info("=" * 60)
@@ -461,10 +465,13 @@ def build_graph(df: pd.DataFrame, ckpt: Checkpoint) -> Tuple[nx.DiGraph, np.ndar
                     if not any(c.lower().startswith(e) for e in exclude_prefix)]
 
     feat_raw = df[feature_cols].values.astype(np.float32)
-    scaler   = StandardScaler()
-    feat_matrix = scaler.fit_transform(feat_raw).astype(np.float32)
-    log.info(f"  Feature matrix shape: {feat_matrix.shape}  "
-             f"(F = {feat_matrix.shape[1]} dimensions)")
+    feat_graph = StandardScaler().fit_transform(feat_raw).astype(np.float32)
+    log.info(f"  Raw feature matrix shape: {feat_raw.shape}  "
+             f"(F = {feat_raw.shape[1]} dimensions)")
+    height_values = (
+        df[height_col].to_numpy(dtype=np.float32, copy=True)
+        if height_col is not None else None
+    )
 
     # ── Edge construction ──────────────────────────────────────────────────
     # Try strategy 1: explicit UTXO spending columns
@@ -502,7 +509,7 @@ def build_graph(df: pd.DataFrame, ckpt: Checkpoint) -> Tuple[nx.DiGraph, np.ndar
         log.info("  Strategy 3: Feature k-NN fallback edges (k=5) ...")
         from sklearn.neighbors import NearestNeighbors
         # Use a fast approximate NN on a subset of features
-        feat_sub = feat_matrix[:, :min(20, feat_matrix.shape[1])]
+        feat_sub = feat_graph[:, :min(20, feat_graph.shape[1])]
         knn = NearestNeighbors(n_neighbors=6, algorithm="ball_tree",
                                n_jobs=CFG["num_workers"])
         knn.fit(feat_sub)
@@ -528,13 +535,19 @@ def build_graph(df: pd.DataFrame, ckpt: Checkpoint) -> Tuple[nx.DiGraph, np.ndar
         "height_col"  : height_col,
         "fee_col"     : fee_col,
         "N"           : N,
-        "F"           : feat_matrix.shape[1],
+        "F"           : feat_raw.shape[1] + (1 if height_values is not None else 0),
     }
 
     t1 = time.time()
     log.info(f"  ✓ Graph construction complete in {t1-t0:.1f}s")
-    ckpt.save_obj("graph_build", {"G": G, "feat_matrix": feat_matrix, "meta": meta})
-    return G, feat_matrix, meta
+    ckpt.save_obj(graph_key, {
+        "G": G,
+        "feat_matrix": feat_raw,
+        "feat_graph": feat_graph,
+        "height_values": height_values,
+        "meta": meta,
+    })
+    return G, feat_raw, meta
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -715,8 +728,31 @@ def prepare_link_dataset(
 
     # ── Load feature tensor ────────────────────────────────────────────────
     # Features are loaded from the cached graph_build checkpoint
-    graph_obj   = ckpt.load_obj("graph_build")
-    feat_matrix = graph_obj["feat_matrix"]          # [N, F] float32
+    graph_obj = ckpt.load_obj(graph_build_key())
+    feat_raw = graph_obj["feat_matrix"]             # [N, F] float32 raw features
+    scaler = StandardScaler()
+    scaler.fit(feat_raw[:train_cut])
+    feat_matrix = scaler.transform(feat_raw).astype(np.float32)
+    height_values = graph_obj.get("height_values")
+    if height_values is not None:
+        train_height = height_values[:train_cut]
+        h_min = float(np.min(train_height))
+        h_max = float(np.max(train_height))
+        h_span = max(h_max - h_min, 1.0)
+        norm_block_height = np.clip((height_values - h_min) / h_span, 0.0, 1.0)
+        feat_matrix = np.concatenate(
+            [feat_matrix, norm_block_height[:, None].astype(np.float32)],
+            axis=1,
+        )
+    log.info(
+        "  Feature standardisation fitted on training rows only; "
+        "validation/test rows transformed using training statistics."
+    )
+    if height_values is not None:
+        log.info(
+            "  F01 norm_block_height derived from training-split min/max "
+            "and clipped to [0,1] for validation/test rows."
+        )
     x = torch.tensor(feat_matrix, dtype=torch.float32)
 
     # Full edge_index for message passing (training edges only → no leakage)
@@ -1958,7 +1994,7 @@ def run_all_models(dataset: Dict, G: nx.DiGraph, ckpt: Checkpoint,
     )
 
     # ── Load graph object for offline feature computation ─────────────────
-    graph_obj   = ckpt.load_obj("graph_build")
+    graph_obj   = ckpt.load_obj(graph_build_key())
     feat_matrix = graph_obj["feat_matrix"]
 
     # ─────── GraphSAGE ────────────────────────────────────────────────────
@@ -2796,7 +2832,7 @@ def main():
                     if cached is not None:
                         all_results[name] = cached
             dataset     = ckpt.load_obj(versioned_key("link_dataset"))
-            graph_obj   = ckpt.load_obj("graph_build")
+            graph_obj   = ckpt.load_obj(graph_build_key())
             G           = graph_obj["G"]
         make_all_visualisations(all_results, dataset, G, ckpt)
 

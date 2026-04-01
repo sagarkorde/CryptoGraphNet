@@ -5,7 +5,10 @@ Clean repository package for the CryptoGraphNet link-prediction project, includi
 - the custom Bitcoin transaction dataset
 - the public Elliptic Bitcoin dataset
 - the benchmark runners for both datasets
+- the standalone NOS heuristic baseline script
 - figure-generation and environment setup scripts
+- the updated LaTeX manuscript project
+- the reviewer-response source files
 
 ## Repository Layout
 
@@ -20,11 +23,20 @@ CryptoGraphNet_GitHub_Clean/
 │       └── elliptic_txs_features.csv
 ├── docs/
 │   ├── graph_lp_comparison.docx
-│   └── paper_math_and_algorithm.md.pdf
+│   ├── paper_math_and_algorithm.md.pdf
+│   ├── latex/
+│   │   ├── main.tex
+│   │   ├── README.md
+│   │   └── figures/
+│   └── review/
+│       ├── response_to_reviewers.tex
+│       ├── Response_to_Reviewers_CryptoGraphNet.docx
+│       └── Response_to_Reviewers_CryptoGraphNet.md
 ├── scripts/
 │   ├── setup_env.py
 │   ├── run_benchmark.py
 │   ├── run_benchmark_elliptic.py
+│   ├── compute_nos_heuristic_baseline.py
 │   └── paper_figures.py
 ├── requirements.txt
 ├── .gitignore
@@ -58,6 +70,12 @@ Run the Elliptic benchmark:
 python scripts/run_benchmark_elliptic.py --stage paper --seeds 42
 ```
 
+Run the standalone NOS heuristic baseline:
+
+```powershell
+python scripts/compute_nos_heuristic_baseline.py
+```
+
 Generate paper figures:
 
 ```powershell
@@ -83,3 +101,5 @@ Benchmark outputs and caches are intentionally excluded from version control. Wh
 - `benchmark_results_elliptic/`
 - `benchmark_checkpoints_elliptic/`
 - `figures/`
+
+LaTeX build intermediates are also excluded. The updated manuscript project is available under `docs/latex/`, and the reviewer-response materials are available under `docs/review/`.
